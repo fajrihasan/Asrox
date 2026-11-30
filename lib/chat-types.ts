@@ -9,13 +9,19 @@ export type AppSection =
   | "profile"
   | "settings";
 
+export type MessageDeliveryStatus = "pending" | "sent" | "delivered" | "read";
+
 export interface ChatMessage {
   id: string;
   author: string;
+  senderId?: string;
   text: string;
   time: string;
+  createdAt?: string;
   mine: boolean;
   read?: boolean;
+  status?: MessageDeliveryStatus;
+  deleted?: boolean;
 }
 
 export interface ChatConversation {
@@ -48,3 +54,39 @@ export interface Person {
 export interface ChatParticipant extends Person {
   role: GroupRole;
 }
+
+export interface NotificationPreferences {
+  inAppAlerts: boolean;
+  browserNotifications: boolean;
+  soundEnabled: boolean;
+  messagePreview: boolean;
+}
+
+export interface PrivacyPreferences {
+  showOnlineStatus: boolean;
+  readReceipts: boolean;
+  allowFriendRequests: boolean;
+  allowGroupInvites: boolean;
+}
+
+export interface UserPreferences {
+  notifications: NotificationPreferences;
+  privacy: PrivacyPreferences;
+  motionEnabled: boolean;
+}
+
+export const DEFAULT_USER_PREFERENCES: UserPreferences = {
+  notifications: {
+    inAppAlerts: true,
+    browserNotifications: false,
+    soundEnabled: true,
+    messagePreview: true,
+  },
+  privacy: {
+    showOnlineStatus: true,
+    readReceipts: true,
+    allowFriendRequests: true,
+    allowGroupInvites: true,
+  },
+  motionEnabled: true,
+};

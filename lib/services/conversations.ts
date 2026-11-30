@@ -85,7 +85,7 @@ export async function getConversationSummaries(
           "Anggota";
     const preview = lastMessage
       ? lastMessage.deleted_at
-        ? "Pesan dihapus"
+        ? "Pesan ini telah dihapus"
         : kind === "group"
           ? `${lastMessageAuthor}: ${lastMessage.content}`
           : lastMessage.content

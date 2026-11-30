@@ -267,9 +267,21 @@ export type Database = {
         Args: { conversation_name?: string; conversation_type: string };
         Returns: string;
       };
+      delete_message_for_everyone: {
+        Args: { target_message_id: string };
+        Returns: undefined;
+      };
       is_conversation_participant: {
         Args: { target_conversation_id: string };
         Returns: boolean;
+      };
+      leave_group: {
+        Args: { target_conversation_id: string };
+        Returns: undefined;
+      };
+      remove_group_participant: {
+        Args: { target_conversation_id: string; target_user_id: string };
+        Returns: undefined;
       };
       respond_friend_request: {
         Args: { response: string; target_friendship_id: string };
@@ -278,6 +290,10 @@ export type Database = {
       send_friend_request: {
         Args: { target_user_id: string };
         Returns: string;
+      };
+      update_group_member_role: {
+        Args: { new_role: string; target_conversation_id: string; target_user_id: string };
+        Returns: undefined;
       };
     };
     Enums: Record<string, never>;
