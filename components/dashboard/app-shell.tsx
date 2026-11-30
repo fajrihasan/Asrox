@@ -14,7 +14,7 @@ import {
   UsersRound,
   X,
 } from "lucide-react";
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { updateProfileAction, updateUserPreferencesAction } from "@/app/actions/account";
 import { logoutAction } from "@/app/actions/auth";
 import {
