@@ -3,6 +3,7 @@
 import {
   Bell,
   ChevronDown,
+  Globe,
   KeyRound,
   Lock,
   LogOut,
@@ -18,7 +19,8 @@ import {
   signOutAllDevicesAction,
   updateAccountEmailAction,
 } from "@/app/actions/account";
-import type { ThemeMode, UserPreferences } from "@/lib/chat-types";
+import type { AppLanguage, ThemeMode, UserPreferences } from "@/lib/chat-types";
+import { getTranslations, useLanguagePreference } from "@/lib/i18n";
 
 export type SettingsTab =
   | "account"
@@ -50,18 +52,9 @@ interface SettingsPageProps {
   showToast: (message: string) => void;
 }
 
-const tabs: { id: SettingsTab; label: string; icon: typeof Sun }[] = [
-  { id: "account", label: "Akun", icon: UserCog },
-  { id: "profile", label: "Profil", icon: User },
-  { id: "appearance", label: "Tampilan", icon: Sun },
-  { id: "notifications", label: "Notifikasi", icon: Bell },
-  { id: "privacy", label: "Privasi", icon: Shield },
-  { id: "security", label: "Keamanan", icon: Lock },
-];
-
-function formatDateLabel(value: string | null) {
-  if (!value) return "Belum tersedia";
-  return new Intl.DateTimeFormat("id-ID", {
+function formatDateLabel(value: string | null, locale: string, fallback: string) {
+  if (!value) return fallback;
+  return new Intl.DateTimeFormat(locale, {
     dateStyle: "medium",
     timeStyle: "short",
   }).format(new Date(value));
@@ -82,6 +75,17 @@ export function SettingsPage({
   showToast,
 }: SettingsPageProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>("appearance");
+  const [language, setLanguage] = useLanguagePreference();
+  const t = getTranslations(language);
+
+  const tabs: { id: SettingsTab; label: string; icon: typeof Sun }[] = [
+    { id: "account", label: t.settings.tabs.account, icon: UserCog },
+    { id: "profile", label: t.settings.tabs.profile, icon: User },
+    { id: "appearance", label: t.settings.tabs.appearance, icon: Sun },
+    { id: "notifications", label: t.settings.tabs.notifications, icon: Bell },
+    { id: "privacy", label: t.settings.tabs.privacy, icon: Shield },
+    { id: "security", label: t.settings.tabs.security, icon: Lock },
+  ];
 
   // Account state
   const [emailInput, setEmailInput] = useState(accountInfo.email);
@@ -148,7 +152,7 @@ export function SettingsPage({
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      showToast("Kata sandi berhasil diperbarui.");
+      showToast(t.settings.passwordUpdatedToast);
     } finally {
       setSavingPassword(false);
     }
@@ -160,11 +164,11 @@ export function SettingsPage({
       if (Notification.permission === "default") {
         const permission = await Notification.requestPermission();
         if (permission !== "granted") {
-          showToast("Izin notifikasi browser ditolak.");
+          showToast(t.settings.browserNotifDenied);
           return;
         }
       } else if (Notification.permission === "denied") {
-        showToast("Notifikasi browser diblokir di pengaturan browser Anda.");
+        showToast(t.settings.browserNotifBlocked);
         return;
       }
     }
@@ -177,8 +181,13 @@ export function SettingsPage({
           browserNotifications: nextValue,
         },
       },
-      nextValue ? "Notifikasi browser diaktifkan." : "Notifikasi browser dinonaktifkan.",
+      nextValue ? t.settings.browserNotifOn : t.settings.browserNotifOff,
     );
+  }
+
+  function handleLanguageChange(nextLanguage: AppLanguage) {
+    setLanguage(nextLanguage);
+    showToast(getTranslations(nextLanguage).settings.languageUpdatedToast);
   }
 
   async function handleGlobalSignOut() {
@@ -196,10 +205,13 @@ export function SettingsPage({
     <section className="workspace-page">
       <div className="workspace-title-row">
         <div>
-          <span className="eyebrow">Sesuai gayamu</span>
-          <h1>Pengaturan</h1>
-          <p>Atur ruang, privasi, notifikasi, dan keamanan akunmu.</p>
+          <span className="eyebrow">{t.settings.eyebrow}</span>
+          <h1>{t.settings.title}</h1>
+          <p>{t.settings.subtitle}</p>
         </div>
+        <button type="button" className="secondary-button" onClick={() => void onSignOut()}>
+          <LogOut size={15} /> {t.settings.logout}
+        </button>
       </div>
 
       <div className="settings-layout">
@@ -229,41 +241,41 @@ export function SettingsPage({
             <>
               <div className="settings-card-heading">
                 <div>
-                  <h2>Akun</h2>
-                  <p>Kelola alamat email dan informasi dasar akunmu.</p>
+                  <h2>{t.settings.accountHeading}</h2>
+                  <p>{t.settings.accountCopy}</p>
                 </div>
                 <span className="settings-heading-icon"><UserCog size={19} /></span>
               </div>
               <div className="setting-row">
                 <div>
-                  <strong>ID Pengguna</strong>
+                  <strong>{t.settings.userId}</strong>
                   <span>{userId}</span>
                 </div>
-                <span className="soft-count">{accountInfo.emailConfirmed ? "Terverifikasi" : "Menunggu verifikasi"}</span>
+                <span className="soft-count">{accountInfo.emailConfirmed ? t.settings.verified : t.settings.pendingVerification}</span>
               </div>
               <div className="setting-row">
                 <div>
-                  <strong>Tanggal bergabung</strong>
-                  <span>{formatDateLabel(accountInfo.createdAt)}</span>
+                  <strong>{t.settings.joinedDate}</strong>
+                  <span>{formatDateLabel(accountInfo.createdAt, t.locale, t.settings.notAvailable)}</span>
                 </div>
               </div>
               <form className="settings-form" onSubmit={handleEmailSubmit}>
                 <label>
-                  Email akun
+                  {t.settings.accountEmail}
                   <input
                     type="email"
                     value={emailInput}
                     onChange={(event) => setEmailInput(event.target.value)}
-                    placeholder="nama@email.com"
+                    placeholder={t.auth.emailPlaceholder}
                     required
                   />
                 </label>
                 <div className="settings-form-actions">
                   <button type="submit" className="primary-button" disabled={savingEmail || !emailInput.trim()}>
-                    {savingEmail ? "Menyimpan..." : "Perbarui email"}
+                    {savingEmail ? t.settings.saving : t.settings.updateEmail}
                   </button>
                   <button type="button" className="secondary-button" onClick={() => void onSignOut()}>
-                    <LogOut size={15} /> Keluar
+                    <LogOut size={15} /> {t.settings.logout}
                   </button>
                 </div>
               </form>
@@ -274,14 +286,14 @@ export function SettingsPage({
             <>
               <div className="settings-card-heading">
                 <div>
-                  <h2>Profil</h2>
-                  <p>Ubah nama tampilan, username, dan bio yang dilihat orang lain.</p>
+                  <h2>{t.settings.profileHeading}</h2>
+                  <p>{t.settings.profileCopy}</p>
                 </div>
                 <span className="settings-heading-icon"><User size={19} /></span>
               </div>
               <form className="settings-form" onSubmit={handleProfileSubmit}>
                 <label>
-                  Nama tampilan
+                  {t.settings.displayName}
                   <input
                     value={nameInput}
                     onChange={(event) => setNameInput(event.target.value)}
@@ -291,29 +303,29 @@ export function SettingsPage({
                   />
                 </label>
                 <label>
-                  Username
+                  {t.settings.username}
                   <input
                     value={usernameInput}
                     onChange={(event) => setUsernameInput(event.target.value.toLowerCase())}
                     minLength={3}
                     maxLength={24}
                     pattern="[a-z0-9_]+"
-                    title="Hanya huruf kecil, angka, dan garis bawah"
+                    title={t.settings.usernameTitle}
                     required
                   />
                 </label>
                 <label>
-                  Bio singkat
+                  {t.settings.shortBio}
                   <input
                     value={bioInput}
                     onChange={(event) => setBioInput(event.target.value)}
                     maxLength={160}
-                    placeholder="Ceritakan sedikit tentang dirimu"
+                    placeholder={t.settings.bioPlaceholder}
                   />
                 </label>
                 <div className="settings-form-actions">
                   <button type="submit" className="primary-button" disabled={savingProfile}>
-                    {savingProfile ? "Menyimpan..." : "Simpan profil"}
+                    {savingProfile ? t.settings.saving : t.settings.saveProfile}
                   </button>
                 </div>
               </form>
@@ -324,37 +336,60 @@ export function SettingsPage({
             <>
               <div className="settings-card-heading">
                 <div>
-                  <h2>Tampilan</h2>
-                  <p>Pilih tampilan Koneksi yang paling nyaman.</p>
+                  <h2>{t.settings.appearanceHeading}</h2>
+                  <p>{t.settings.appearanceCopy}</p>
                 </div>
                 <span className="settings-heading-icon"><Sun size={19} /></span>
               </div>
               <div className="setting-row">
                 <div>
-                  <strong>Tema warna</strong>
-                  <span>Ubah tampilan kapan saja.</span>
+                  <strong>{t.settings.languageLabel}</strong>
+                  <span>{t.settings.languageCopy}</span>
                 </div>
                 <div className="theme-options">
-                  {(["dark", "light", "system"] as ThemeMode[]).map((option) => (
+                  {([
+                    { id: "id", label: t.settings.languageId },
+                    { id: "en", label: t.settings.languageEn },
+                  ] as { id: AppLanguage; label: string }[]).map((option) => (
                     <button
-                      key={option}
-                      className={theme === option ? "active" : ""}
-                      onClick={() => setTheme(option)}
+                      key={option.id}
+                      type="button"
+                      className={language === option.id ? "active" : ""}
+                      onClick={() => handleLanguageChange(option.id)}
                     >
-                      {option === "dark" ? <Moon size={15} /> : option === "light" ? <Sun size={15} /> : <span className="system-theme-icon">◐</span>}
-                      {option === "dark" ? "Gelap" : option === "light" ? "Terang" : "Sistem"}
+                      <Globe size={14} />
+                      {option.label}
                     </button>
                   ))}
                 </div>
               </div>
               <div className="setting-row">
                 <div>
-                  <strong>Pratinjau pesan</strong>
-                  <span>Tampilkan isi pesan pada daftar dan notifikasi.</span>
+                  <strong>{t.settings.themeColor}</strong>
+                  <span>{t.settings.themeColorCopy}</span>
+                </div>
+                <div className="theme-options">
+                  {(["dark", "light", "system"] as ThemeMode[]).map((option) => (
+                    <button
+                      key={option}
+                      type="button"
+                      className={theme === option ? "active" : ""}
+                      onClick={() => setTheme(option)}
+                    >
+                      {option === "dark" ? <Moon size={15} /> : option === "light" ? <Sun size={15} /> : <span className="system-theme-icon">◐</span>}
+                      {option === "dark" ? t.settings.themeDark : option === "light" ? t.settings.themeLight : t.settings.themeSystem}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="setting-row">
+                <div>
+                  <strong>{t.settings.messagePreview}</strong>
+                  <span>{t.settings.messagePreviewCopy}</span>
                 </div>
                 <button
                   className={`toggle-switch${preferences.notifications.messagePreview ? " on" : ""}`}
-                  aria-label={`Pratinjau pesan ${preferences.notifications.messagePreview ? "aktif" : "nonaktif"}`}
+                  aria-label={`${t.settings.messagePreview} ${preferences.notifications.messagePreview ? "on" : "off"}`}
                   aria-pressed={preferences.notifications.messagePreview}
                   onClick={() =>
                     void onUpdatePreferences(
@@ -365,7 +400,7 @@ export function SettingsPage({
                           messagePreview: !preferences.notifications.messagePreview,
                         },
                       },
-                      "Pengaturan pratinjau disimpan.",
+                      t.settings.previewSavedToast,
                     )
                   }
                 >
@@ -374,24 +409,24 @@ export function SettingsPage({
               </div>
               <div className="setting-row">
                 <div>
-                  <strong>Efek gerakan</strong>
-                  <span>Transisi halus dan animasi ringan.</span>
+                  <strong>{t.settings.motionEffects}</strong>
+                  <span>{t.settings.motionEffectsCopy}</span>
                 </div>
                 <button
                   className={`toggle-switch${preferences.motionEnabled ? " on" : ""}`}
-                  aria-label={`Efek gerakan ${preferences.motionEnabled ? "aktif" : "nonaktif"}`}
+                  aria-label={`${t.settings.motionEffects} ${preferences.motionEnabled ? "on" : "off"}`}
                   aria-pressed={preferences.motionEnabled}
                   onClick={() =>
                     void onUpdatePreferences(
                       { ...preferences, motionEnabled: !preferences.motionEnabled },
-                      "Pengaturan gerakan disimpan.",
+                      t.settings.motionSavedToast,
                     )
                   }
                 >
                   <span />
                 </button>
               </div>
-              <div className="settings-note"><span>✦</span> Pilihan tema disimpan di perangkat ini dan preferensi lainnya tersinkron ke akunmu.</div>
+              <div className="settings-note"><span>✦</span> {t.settings.appearanceNote}</div>
             </>
           )}
 
@@ -399,15 +434,15 @@ export function SettingsPage({
             <>
               <div className="settings-card-heading">
                 <div>
-                  <h2>Notifikasi</h2>
-                  <p>Atur cara kamu menerima pemberitahuan pesan dan pertemanan.</p>
+                  <h2>{t.settings.notificationsHeading}</h2>
+                  <p>{t.settings.notificationsCopy}</p>
                 </div>
                 <span className="settings-heading-icon"><Bell size={19} /></span>
               </div>
               <div className="setting-row">
                 <div>
-                  <strong>Notifikasi dalam aplikasi</strong>
-                  <span>Catat pesan baru dan pembaruan pertemanan di tab Notifikasi.</span>
+                  <strong>{t.settings.inAppNotif}</strong>
+                  <span>{t.settings.inAppNotifCopy}</span>
                 </div>
                 <button
                   className={`toggle-switch${preferences.notifications.inAppAlerts ? " on" : ""}`}
@@ -421,7 +456,7 @@ export function SettingsPage({
                           inAppAlerts: !preferences.notifications.inAppAlerts,
                         },
                       },
-                      "Pengaturan notifikasi dalam aplikasi disimpan.",
+                      t.settings.inAppSavedToast,
                     )
                   }
                 >
@@ -430,8 +465,8 @@ export function SettingsPage({
               </div>
               <div className="setting-row">
                 <div>
-                  <strong>Notifikasi desktop browser</strong>
-                  <span>Tampilkan popup browser saat ada pesan masuk di latar belakang.</span>
+                  <strong>{t.settings.browserNotif}</strong>
+                  <span>{t.settings.browserNotifCopy}</span>
                 </div>
                 <button
                   className={`toggle-switch${preferences.notifications.browserNotifications ? " on" : ""}`}
@@ -443,8 +478,8 @@ export function SettingsPage({
               </div>
               <div className="setting-row">
                 <div>
-                  <strong>Suara notifikasi</strong>
-                  <span>Putar nada lembut saat pesan baru diterima.</span>
+                  <strong>{t.settings.soundNotif}</strong>
+                  <span>{t.settings.soundNotifCopy}</span>
                 </div>
                 <button
                   className={`toggle-switch${preferences.notifications.soundEnabled ? " on" : ""}`}
@@ -458,7 +493,7 @@ export function SettingsPage({
                           soundEnabled: !preferences.notifications.soundEnabled,
                         },
                       },
-                      "Pengaturan suara notifikasi disimpan.",
+                      t.settings.soundSavedToast,
                     )
                   }
                 >
@@ -467,8 +502,8 @@ export function SettingsPage({
               </div>
               <div className="setting-row">
                 <div>
-                  <strong>Tampilkan isi pesan di notifikasi</strong>
-                  <span>Nonaktifkan untuk menyembunyikan isi teks pesan pada notifikasi.</span>
+                  <strong>{t.settings.showMsgInNotif}</strong>
+                  <span>{t.settings.showMsgInNotifCopy}</span>
                 </div>
                 <button
                   className={`toggle-switch${preferences.notifications.messagePreview ? " on" : ""}`}
@@ -482,7 +517,7 @@ export function SettingsPage({
                           messagePreview: !preferences.notifications.messagePreview,
                         },
                       },
-                      "Pengaturan pratinjau notifikasi disimpan.",
+                      t.settings.notifPreviewSavedToast,
                     )
                   }
                 >
@@ -496,15 +531,15 @@ export function SettingsPage({
             <>
               <div className="settings-card-heading">
                 <div>
-                  <h2>Privasi</h2>
-                  <p>Kendalikan siapa yang dapat melihat aktivitas dan menghubungimu.</p>
+                  <h2>{t.settings.privacyHeading}</h2>
+                  <p>{t.settings.privacyCopy}</p>
                 </div>
                 <span className="settings-heading-icon"><Shield size={19} /></span>
               </div>
               <div className="setting-row">
                 <div>
-                  <strong>Status online &amp; offline</strong>
-                  <span>Tampilkan saat kamu sedang aktif kepada pengguna lain.</span>
+                  <strong>{t.settings.onlineStatus}</strong>
+                  <span>{t.settings.onlineStatusCopy}</span>
                 </div>
                 <button
                   className={`toggle-switch${preferences.privacy.showOnlineStatus ? " on" : ""}`}
@@ -518,7 +553,7 @@ export function SettingsPage({
                           showOnlineStatus: !preferences.privacy.showOnlineStatus,
                         },
                       },
-                      "Pengaturan status online disimpan.",
+                      t.settings.onlineSavedToast,
                     )
                   }
                 >
@@ -527,8 +562,8 @@ export function SettingsPage({
               </div>
               <div className="setting-row">
                 <div>
-                  <strong>Tanda baca (centang dua biru)</strong>
-                  <span>Beri tahu pengirim saat kamu membaca pesannya.</span>
+                  <strong>{t.settings.readReceipts}</strong>
+                  <span>{t.settings.readReceiptsCopy}</span>
                 </div>
                 <button
                   className={`toggle-switch${preferences.privacy.readReceipts ? " on" : ""}`}
@@ -542,7 +577,7 @@ export function SettingsPage({
                           readReceipts: !preferences.privacy.readReceipts,
                         },
                       },
-                      "Pengaturan tanda baca disimpan.",
+                      t.settings.readReceiptsSavedToast,
                     )
                   }
                 >
@@ -551,8 +586,8 @@ export function SettingsPage({
               </div>
               <div className="setting-row">
                 <div>
-                  <strong>Terima permintaan pertemanan</strong>
-                  <span>Izinkan pengguna lain mengirim permintaan pertemanan kepadamu.</span>
+                  <strong>{t.settings.allowFriendRequests}</strong>
+                  <span>{t.settings.allowFriendRequestsCopy}</span>
                 </div>
                 <button
                   className={`toggle-switch${preferences.privacy.allowFriendRequests ? " on" : ""}`}
@@ -566,7 +601,7 @@ export function SettingsPage({
                           allowFriendRequests: !preferences.privacy.allowFriendRequests,
                         },
                       },
-                      "Pengaturan permintaan pertemanan disimpan.",
+                      t.settings.friendRequestsSavedToast,
                     )
                   }
                 >
@@ -575,8 +610,8 @@ export function SettingsPage({
               </div>
               <div className="setting-row">
                 <div>
-                  <strong>Izinkan ditambahkan ke grup</strong>
-                  <span>Preferensi undangan masuk ke percakapan grup.</span>
+                  <strong>{t.settings.allowGroupInvites}</strong>
+                  <span>{t.settings.allowGroupInvitesCopy}</span>
                 </div>
                 <button
                   className={`toggle-switch${preferences.privacy.allowGroupInvites ? " on" : ""}`}
@@ -590,7 +625,7 @@ export function SettingsPage({
                           allowGroupInvites: !preferences.privacy.allowGroupInvites,
                         },
                       },
-                      "Pengaturan undangan grup disimpan.",
+                      t.settings.groupInvitesSavedToast,
                     )
                   }
                 >
@@ -604,55 +639,55 @@ export function SettingsPage({
             <>
               <div className="settings-card-heading">
                 <div>
-                  <h2>Keamanan</h2>
-                  <p>Perbarui kata sandi dan kelola sesi aktif di semua perangkat.</p>
+                  <h2>{t.settings.securityHeading}</h2>
+                  <p>{t.settings.securityCopy}</p>
                 </div>
                 <span className="settings-heading-icon"><Lock size={19} /></span>
               </div>
               <div className="setting-row">
                 <div>
-                  <strong>Login terakhir</strong>
-                  <span>{formatDateLabel(accountInfo.lastSignInAt)}</span>
+                  <strong>{t.settings.lastSignIn}</strong>
+                  <span>{formatDateLabel(accountInfo.lastSignInAt, t.locale, t.settings.notAvailable)}</span>
                 </div>
-                <span className="soft-count">Sesi aktif</span>
+                <span className="soft-count">{t.settings.activeSession}</span>
               </div>
               <form className="settings-form" onSubmit={handlePasswordSubmit}>
                 <label>
-                  Kata sandi saat ini
+                  {t.settings.currentPassword}
                   <input
                     type="password"
                     value={currentPassword}
                     onChange={(event) => setCurrentPassword(event.target.value)}
-                    placeholder="Masukkan kata sandi saat ini"
+                    placeholder={t.settings.currentPasswordPlaceholder}
                     required
                   />
                 </label>
                 <label>
-                  Kata sandi baru
+                  {t.settings.newPassword}
                   <input
                     type="password"
                     value={newPassword}
                     onChange={(event) => setNewPassword(event.target.value)}
                     minLength={8}
-                    placeholder="Minimal 8 karakter"
+                    placeholder={t.settings.newPasswordPlaceholder}
                     required
                   />
                 </label>
                 <label>
-                  Konfirmasi kata sandi baru
+                  {t.settings.confirmNewPassword}
                   <input
                     type="password"
                     value={confirmPassword}
                     onChange={(event) => setConfirmPassword(event.target.value)}
                     minLength={8}
-                    placeholder="Ulangi kata sandi baru"
+                    placeholder={t.settings.confirmNewPasswordPlaceholder}
                     required
                   />
                 </label>
                 <div className="settings-form-actions">
                   <button type="submit" className="primary-button" disabled={savingPassword}>
                     <KeyRound size={15} />
-                    {savingPassword ? "Memperbarui..." : "Ubah kata sandi"}
+                    {savingPassword ? t.settings.updatingPassword : t.settings.changePassword}
                   </button>
                   <button
                     type="button"
@@ -661,7 +696,7 @@ export function SettingsPage({
                     onClick={() => void handleGlobalSignOut()}
                   >
                     <LogOut size={15} />
-                    {signingOutAll ? "Memproses..." : "Keluar dari semua perangkat"}
+                    {signingOutAll ? t.settings.processing : t.settings.signOutAllDevices}
                   </button>
                 </div>
               </form>

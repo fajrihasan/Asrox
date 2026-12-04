@@ -14,7 +14,7 @@ import {
   UsersRound,
   X,
 } from "lucide-react";
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { updateProfileAction, updateUserPreferencesAction } from "@/app/actions/account";
 import { logoutAction } from "@/app/actions/auth";
 import {
@@ -50,6 +50,7 @@ import type {
   Person,
   UserPreferences,
 } from "@/lib/chat-types";
+import { getTranslations, useLanguagePreference } from "@/lib/i18n";
 import { createClient } from "@/lib/supabase/client";
 import { useThemePreference } from "@/lib/theme-store";
 
@@ -63,14 +64,74 @@ type ActivityNotification = {
   unread: boolean;
 };
 
+type DeleteModalState = {
+  message: ChatMessage;
+  windowExpired: boolean;
+};
+
 const DELETE_FOR_EVERYONE_WINDOW_MS = 48 * 60 * 60 * 1000;
 
-const navigation: { id: AppSection; label: string; icon: typeof MessageCircle }[] = [
-  { id: "chats", label: "Pesan", icon: MessageCircle },
-  { id: "friends", label: "Teman", icon: UsersRound },
-  { id: "requests", label: "Permintaan", icon: UserPlus },
-  { id: "notifications", label: "Notifikasi", icon: Bell },
-];
+const hiddenMsgSubscribers = new Set<() => void>();
+let cachedHiddenKey = "";
+let cachedHiddenRaw: string | null = null;
+let cachedHiddenList: string[] = [];
+const EMPTY_HIDDEN_LIST: string[] = [];
+
+function subscribeHiddenMessages(callback: () => void) {
+  hiddenMsgSubscribers.add(callback);
+  window.addEventListener("storage", callback);
+  return () => {
+    hiddenMsgSubscribers.delete(callback);
+    window.removeEventListener("storage", callback);
+  };
+}
+
+function getHiddenMessagesSnapshot(userId: string): string[] {
+  const key = `asrox:hidden-messages:${userId}`;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (key === cachedHiddenKey && raw === cachedHiddenRaw) {
+      return cachedHiddenList;
+    }
+    cachedHiddenKey = key;
+    cachedHiddenRaw = raw;
+    if (!raw) {
+      cachedHiddenList = EMPTY_HIDDEN_LIST;
+      return cachedHiddenList;
+    }
+    const parsed = JSON.parse(raw);
+    cachedHiddenList = Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === "string")
+      : EMPTY_HIDDEN_LIST;
+    return cachedHiddenList;
+  } catch {
+    return EMPTY_HIDDEN_LIST;
+  }
+}
+
+function addHiddenMessageToStorage(userId: string, messageId: string) {
+  const key = `asrox:hidden-messages:${userId}`;
+  const current = getHiddenMessagesSnapshot(userId);
+  if (current.includes(messageId)) return;
+  const next = [...current, messageId];
+  try {
+    const raw = JSON.stringify(next);
+    window.localStorage.setItem(key, raw);
+    cachedHiddenKey = key;
+    cachedHiddenRaw = raw;
+    cachedHiddenList = next;
+  } catch {
+    // Ignore localStorage error
+  }
+  hiddenMsgSubscribers.forEach((callback) => callback());
+}
+
+function formatMessageTime(value: string, locale = "id-ID") {
+  return new Intl.DateTimeFormat(locale, {
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(value));
+}
 
 function playNotificationChime() {
   try {
@@ -103,13 +164,6 @@ function playNotificationChime() {
   } catch {
     // Abaikan error AudioContext bila diblokir kebijakan autoplay browser
   }
-}
-
-function formatMessageTime(value: string) {
-  return new Intl.DateTimeFormat("id-ID", {
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(new Date(value));
 }
 
 export function AppShell({
@@ -146,10 +200,16 @@ export function AppShell({
   const [detailsOpen, setDetailsOpen] = useState(true);
   const [mobileDetailsOpen, setMobileDetailsOpen] = useState(false);
   const [theme, setTheme] = useThemePreference();
+  const [language] = useLanguagePreference();
+  const t = getTranslations(language);
   const [preferences, setPreferences] = useState<UserPreferences>(initialPreferences);
   const [onlineUserIds, setOnlineUserIds] = useState<Set<string>>(() => new Set());
-  const [hiddenMessageIds, setHiddenMessageIds] = useState<string[]>([]);
-  const [deleteTarget, setDeleteTarget] = useState<ChatMessage | null>(null);
+  const hiddenMessageIds = useSyncExternalStore(
+    subscribeHiddenMessages,
+    () => getHiddenMessagesSnapshot(userId),
+    () => EMPTY_HIDDEN_LIST,
+  );
+  const [deleteTarget, setDeleteTarget] = useState<DeleteModalState | null>(null);
   const [deletingMessage, setDeletingMessage] = useState(false);
   const [leavingGroup, setLeavingGroup] = useState(false);
   const [modal, setModal] = useState<
@@ -163,6 +223,7 @@ export function AppShell({
   const presenceChannelRef = useRef<ReturnType<ReturnType<typeof createClient>["channel"]> | null>(null);
   const preferencesRef = useRef(preferences);
   const selectedIdRef = useRef(selectedId);
+  const tRef = useRef(t);
   const markedReadIdsRef = useRef<Set<string>>(new Set());
 
   const [peopleQuery, setPeopleQuery] = useState("");
@@ -176,6 +237,13 @@ export function AppShell({
   const [notifications, setNotifications] = useState<ActivityNotification[]>([]);
   const [profilePreview, setProfilePreview] = useState<Person | null>(null);
 
+  const navigation: { id: AppSection; label: string; icon: typeof MessageCircle }[] = [
+    { id: "chats", label: t.nav.chats, icon: MessageCircle },
+    { id: "friends", label: t.nav.friends, icon: UsersRound },
+    { id: "requests", label: t.nav.requests, icon: UserPlus },
+    { id: "notifications", label: t.nav.notifications, icon: Bell },
+  ];
+
   useEffect(() => {
     preferencesRef.current = preferences;
   }, [preferences]);
@@ -185,21 +253,9 @@ export function AppShell({
   }, [selectedId]);
 
   useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(`asrox:hidden-messages:${userId}`);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          // Use a ref update pattern to avoid setState directly in effect body
-          startTransition(() => {
-            setHiddenMessageIds(parsed.filter((item): item is string => typeof item === "string"));
-          });
-        }
-      }
-    } catch {
-      // Abaikan localStorage error
-    }
-  }, [userId]);
+    tRef.current = t;
+    document.documentElement.lang = language;
+  }, [language, t]);
 
   const hiddenMessageSet = useMemo(() => new Set(hiddenMessageIds), [hiddenMessageIds]);
 
@@ -495,10 +551,10 @@ export function AppShell({
 
         return {
           id: message.id,
-          author: message.profiles?.full_name ?? message.profiles?.username ?? "Pengguna",
+          author: message.profiles?.full_name ?? message.profiles?.username ?? tRef.current.userFallback,
           senderId: message.sender_id ?? undefined,
-          text: deleted ? "Pesan ini telah dihapus" : message.content,
-          time: formatMessageTime(message.created_at),
+          text: deleted ? tRef.current.deletedMessageText : message.content,
+          time: formatMessageTime(message.created_at, tRef.current.locale),
           createdAt: message.created_at,
           mine,
           read,
@@ -519,7 +575,7 @@ export function AppShell({
       if (cancelled) return;
       setLoadedConversationId(selectedId!);
       if (!messages) {
-        setToast("Riwayat pesan belum dapat dimuat.");
+        setToast(tRef.current.toasts.historyLoadError);
         return;
       }
 
@@ -648,16 +704,17 @@ export function AppShell({
             typeof row.id === "string"
           ) {
             const notifPrefs = preferencesRef.current.notifications;
+            const strings = tRef.current;
             const previewText =
               notifPrefs.messagePreview && typeof row.content === "string"
                 ? row.content
-                : "Kamu menerima pesan baru.";
+                : strings.notifications.newMessageHidden;
 
             if (notifPrefs.inAppAlerts) {
               setNotifications((current) => [
                 {
                   id: `message:${row.id}`,
-                  title: "Pesan baru",
+                  title: strings.notifications.newMessageTitle,
                   text: previewText,
                   createdAt: typeof row.created_at === "string" ? row.created_at : new Date().toISOString(),
                   initials: "P",
@@ -679,7 +736,7 @@ export function AppShell({
               (document.visibilityState !== "visible" || conversationId !== selectedIdRef.current)
             ) {
               try {
-                new Notification("Pesan baru · Koneksi", { body: previewText });
+                new Notification(strings.notifications.newMessageNotificationTitle, { body: previewText });
               } catch {
                 // Abaikan jika browser memblokir Notification constructor
               }
@@ -689,7 +746,7 @@ export function AppShell({
           if (selectedId && conversationId === selectedId) {
             const messages = await loadConversationMessages(selectedId);
             if (!messages) {
-              setToast("Pesan terbaru belum dapat dimuat.");
+              setToast(tRef.current.toasts.latestLoadError);
             } else {
               setChats((current) =>
                 current.map((chat) => (chat.id === selectedId ? { ...chat, messages } : chat)),
@@ -703,7 +760,7 @@ export function AppShell({
       )
       .subscribe((status) => {
         if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
-          setToast("Koneksi pesan realtime terputus. Memuat ulang halaman dapat membantu.");
+          setToast(tRef.current.toasts.realtimeDisconnected);
         }
       });
 
@@ -740,14 +797,14 @@ export function AppShell({
             person = snapshot.incomingRequests.find(
               (request) => request.friendshipId === row.id,
             )?.person;
-            title = "Permintaan pertemanan baru";
-            text = person ? `${person.name} ingin terhubung denganmu.` : "Kamu menerima permintaan pertemanan.";
+            title = tRef.current.notifications.newRequestTitle;
+            text = tRef.current.notifications.newRequestBody(person?.name);
           } else if (payload.eventType === "UPDATE" && row.status === "accepted") {
             person = snapshot.friends.find((friend) =>
               friend.id === (row.requester_id === userId ? row.addressee_id : row.requester_id),
             );
-            title = "Permintaan pertemanan diterima";
-            text = person ? `Kamu dan ${person.name} kini berteman.` : "Permintaan pertemananmu diterima.";
+            title = tRef.current.notifications.acceptedRequestTitle;
+            text = tRef.current.notifications.acceptedRequestBody(person?.name);
           }
 
           if (title && preferencesRef.current.notifications.inAppAlerts) {
@@ -768,7 +825,7 @@ export function AppShell({
       )
       .subscribe((status) => {
         if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
-          setToast("Pembaruan pertemanan realtime belum tersedia.");
+          setToast(tRef.current.toasts.friendRealtimeUnavailable);
         }
       });
 
@@ -800,10 +857,10 @@ export function AppShell({
     const now = new Date().toISOString();
     const tempMessage: ChatMessage = {
       id: tempId,
-      author: "Kamu",
+      author: t.youPrefix,
       senderId: userId ?? undefined,
       text,
-      time: formatMessageTime(now),
+      time: formatMessageTime(now, t.locale),
       createdAt: now,
       mine: true,
       read: false,
@@ -822,7 +879,7 @@ export function AppShell({
     const result = await sendMessageAction(selectedChat.id, text);
 
     if (!result.ok) {
-      showToast(result.error ?? "Pesan gagal terkirim. Periksa koneksi internet kamu.");
+      showToast(result.error ?? t.toasts.sendFailed);
       // Keep the pending message in state so user sees it failed
       return false;
     }
@@ -834,7 +891,7 @@ export function AppShell({
         const realMsg: ChatMessage = { ...result.data, status: "sent" };
         return {
           ...chat,
-          preview: chat.kind === "group" ? `Kamu: ${realMsg.text}` : realMsg.text,
+          preview: chat.kind === "group" ? `${t.youPrefix}: ${realMsg.text}` : realMsg.text,
           time: realMsg.time,
           messages: chat.messages.map((m) => (m.id === tempId ? realMsg : m)),
         };
@@ -868,43 +925,38 @@ export function AppShell({
     return true;
   }
 
-  function hideMessageLocally(messageId: string) {
-    setHiddenMessageIds((current) => {
-      if (current.includes(messageId)) return current;
-      const next = [...current, messageId];
-      try {
-        window.localStorage.setItem(`asrox:hidden-messages:${userId}`, JSON.stringify(next));
-      } catch {
-        // Abaikan error localStorage
-      }
-      return next;
-    });
+  function openDeleteModal(message: ChatMessage) {
+    const windowExpired = Boolean(
+      message.createdAt &&
+        Date.now() - new Date(message.createdAt).getTime() > DELETE_FOR_EVERYONE_WINDOW_MS,
+    );
+    setDeleteTarget({ message, windowExpired });
   }
 
   async function confirmDeleteForEveryone() {
     if (!deleteTarget || deletingMessage) return;
     setDeletingMessage(true);
     try {
-      const result = await deleteMessageForEveryoneAction(deleteTarget.id);
+      const result = await deleteMessageForEveryoneAction(deleteTarget.message.id);
       if (!result.ok) {
         showToast(result.error);
         return;
       }
 
-      const targetId = deleteTarget.id;
+      const targetId = deleteTarget.message.id;
       const conversationId = result.data.conversationId;
       setChats((current) =>
         current.map((chat) => {
           if (chat.id !== conversationId) return chat;
           const updatedMessages = chat.messages.map((message) =>
             message.id === targetId
-              ? { ...message, deleted: true, text: "Pesan ini telah dihapus" }
+              ? { ...message, deleted: true, text: t.deletedMessageText }
               : message,
           );
           const last = updatedMessages[updatedMessages.length - 1];
           return {
             ...chat,
-            preview: last?.id === targetId ? "Pesan ini telah dihapus" : chat.preview,
+            preview: last?.id === targetId ? t.deletedMessageText : chat.preview,
             messages: updatedMessages,
           };
         }),
@@ -915,7 +967,7 @@ export function AppShell({
         (selectedChat?.peerId ? [selectedChat.peerId] : []);
       void notifyConversationSync(recipientIds);
       setDeleteTarget(null);
-      showToast("Pesan dihapus untuk semua orang.");
+      showToast(t.toasts.deletedForEveryone);
     } finally {
       setDeletingMessage(false);
     }
@@ -923,9 +975,9 @@ export function AppShell({
 
   function confirmDeleteForMe() {
     if (!deleteTarget) return;
-    hideMessageLocally(deleteTarget.id);
+    addHiddenMessageToStorage(userId, deleteTarget.message.id);
     setDeleteTarget(null);
-    showToast("Pesan dihapus untuk kamu.");
+    showToast(t.toasts.deletedForMe);
   }
 
   function selectChat(id: string) {
@@ -972,7 +1024,7 @@ export function AppShell({
       setModal(null);
       setGroupName("");
       setGroupMembers([]);
-      showToast("Grup berhasil dibuat.");
+      showToast(t.toasts.groupCreated);
     } finally {
       setSubmittingModal(false);
     }
@@ -1003,7 +1055,7 @@ export function AppShell({
       if (!(await syncConversations())) return;
       void notifyConversationSync([...groupMembers, ...existingMemberIds]);
       setModal(null);
-      showToast("Anggota grup berhasil ditambahkan.");
+      showToast(t.toasts.membersAdded);
       setGroupMembers([]);
     } finally {
       setSubmittingModal(false);
@@ -1020,7 +1072,7 @@ export function AppShell({
     const existingIds = selectedChat.participants?.map((participant) => participant.id) ?? [];
     await syncConversations();
     void notifyConversationSync(existingIds);
-    showToast(role === "admin" ? "Anggota dijadikan admin." : "Peran admin diturunkan ke anggota.");
+    showToast(role === "admin" ? t.toasts.promotedAdmin : t.toasts.demotedMember);
   }
 
   async function handleRemoveMember(memberId: string) {
@@ -1033,7 +1085,7 @@ export function AppShell({
     }
     await syncConversations();
     void notifyConversationSync([...existingIds, memberId]);
-    showToast("Anggota dikeluarkan dari grup.");
+    showToast(t.toasts.memberRemoved);
   }
 
   async function confirmLeaveGroup() {
@@ -1056,7 +1108,7 @@ export function AppShell({
       }
       setModal(null);
       void notifyConversationSync(remainingIds);
-      showToast("Kamu telah keluar dari grup.");
+      showToast(t.toasts.leftGroup);
     } finally {
       setLeavingGroup(false);
     }
@@ -1070,7 +1122,7 @@ export function AppShell({
 
   function saveGroupEdits(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    showToast("Perubahan info grup belum diizinkan oleh kebijakan database.");
+    showToast(t.toasts.groupEditPolicyError);
   }
 
   async function openConversation(person: Person) {
@@ -1097,7 +1149,7 @@ export function AppShell({
 
     const snapshot = await refreshFriendships();
     if (!snapshot) return;
-    showToast(`Permintaan pertemanan dikirim ke ${person.name}.`);
+    showToast(t.toasts.friendRequestSent(person.name));
   }
 
   async function decideRequest(request: FriendRequest, accepted: boolean) {
@@ -1112,12 +1164,12 @@ export function AppShell({
 
     const snapshot = await refreshFriendships();
     if (!snapshot) return;
-    showToast(accepted ? `${request.person.name} ditambahkan ke temanmu.` : "Permintaan ditolak.");
+    showToast(accepted ? t.toasts.friendAccepted(request.person.name) : t.toasts.friendRejected);
   }
 
   function markNotificationsRead() {
     setNotifications((current) => current.map((item) => ({ ...item, unread: false })));
-    showToast("Notifikasi pada sesi ini ditandai sudah dibaca.");
+    showToast(t.notifications.markedReadToast);
   }
 
   async function saveProfileChanges(input: {
@@ -1137,7 +1189,7 @@ export function AppShell({
       setProfileUsername(result.data.username);
       setProfileBio(result.data.bio);
       setProfileEdit(false);
-      showToast("Profil berhasil disimpan.");
+      showToast(t.toasts.profileSaved);
       return true;
     } finally {
       setSavingProfile(false);
@@ -1156,12 +1208,9 @@ export function AppShell({
     if (message) showToast(message);
   }
 
-  const deleteWindowExpired = Boolean(
-    deleteTarget?.createdAt &&
-      Date.now() - new Date(deleteTarget.createdAt).getTime() > DELETE_FOR_EVERYONE_WINDOW_MS,
-  );
+  const deleteWindowExpired = Boolean(deleteTarget?.windowExpired);
   const canDeleteForEveryone = Boolean(
-    deleteTarget?.mine && !deleteTarget.deleted && !deleteWindowExpired,
+    deleteTarget?.message.mine && !deleteTarget.message.deleted && !deleteWindowExpired,
   );
 
   function renderSection() {
@@ -1170,90 +1219,95 @@ export function AppShell({
         return (
           <section className="workspace-page">
             <div className="workspace-title-row">
-              <div><span className="eyebrow">Lingkaranmu</span><h1>Teman</h1><p>Tetap dekat dengan orang-orang yang berarti.</p></div>
-              <button className="primary-button" onClick={() => openModal("new-chat")}><Plus size={17} /> Cari orang</button>
+              <div><span className="eyebrow">{t.friends.eyebrow}</span><h1>{t.friends.title}</h1><p>{t.friends.subtitle}</p></div>
+              <button className="primary-button" onClick={() => openModal("new-chat")}><Plus size={17} /> {t.friends.findPeople}</button>
             </div>
-            <label className="search-field workspace-search"><Search size={16} /><input value={peopleQuery} onChange={(event) => setPeopleQuery(event.target.value)} placeholder="Cari nama atau @username" aria-label="Cari teman" /></label>
+            <label className="search-field workspace-search"><Search size={16} /><input value={peopleQuery} onChange={(event) => setPeopleQuery(event.target.value)} placeholder={t.friends.searchPlaceholder} aria-label={t.friends.searchAria} /></label>
             <div className="people-grid">
               {decoratedPeople.filter((person) => !peopleQuery || person.name.toLowerCase().includes(peopleQuery.toLowerCase()) || person.username.toLowerCase().includes(peopleQuery.toLowerCase().replace("@", ""))).map((person) => (
                 <article className="person-card" key={person.id}>
-                  <div className="person-card-top"><Avatar src={person.avatar} name={person.name} size="lg" online={person.online} /><button className="icon-button" onClick={() => setProfilePreview(person)} aria-label={`Lihat profil ${person.name}`}><ChevronDown size={17} /></button></div>
+                  <div className="person-card-top"><Avatar src={person.avatar} name={person.name} size="lg" online={person.online} /><button className="icon-button" onClick={() => setProfilePreview(person)} aria-label={t.friends.viewProfileAria(person.name)}><ChevronDown size={17} /></button></div>
                   <strong>{person.name}</strong><span>@{person.username}</span>
-                  <p>{person.bio ?? "Selalu siap untuk obrolan yang seru."}</p>
-                  <div className="person-card-actions"><button className="secondary-button" onClick={() => openConversation(person)}><MessageCircle size={16} /> Pesan</button><button className="icon-button profile-action" onClick={() => setProfilePreview(person)} aria-label={`Lihat profil ${person.name}`}>↗</button></div>
+                  <p>{person.bio ?? t.friends.defaultBio}</p>
+                  <div className="person-card-actions"><button className="secondary-button" onClick={() => openConversation(person)}><MessageCircle size={16} /> {t.friends.message}</button><button className="icon-button profile-action" onClick={() => setProfilePreview(person)} aria-label={t.friends.viewProfileAria(person.name)}>↗</button></div>
                 </article>
               ))}
             </div>
-            {friendshipsLoading && <div className="search-empty">Memuat daftar teman...</div>}
-            {!friendshipsLoading && decoratedPeople.length === 0 && <EmptyPanel title="Belum ada teman" copy="Cari orang dan mulai percakapan baru." action="Cari orang" onAction={() => openModal("new-chat")} />}
-            {!friendshipsLoading && decoratedPeople.length > 0 && peopleQuery && !decoratedPeople.some((person) => person.name.toLowerCase().includes(peopleQuery.toLowerCase()) || person.username.toLowerCase().includes(peopleQuery.toLowerCase().replace("@", ""))) && <EmptyPanel title="Teman tidak ditemukan" copy="Coba nama atau username yang lain." />}
+            {friendshipsLoading && <div className="search-empty">{t.friends.loading}</div>}
+            {!friendshipsLoading && decoratedPeople.length === 0 && <EmptyPanel title={t.friends.emptyTitle} copy={t.friends.emptyCopy} action={t.friends.findPeople} onAction={() => openModal("new-chat")} />}
+            {!friendshipsLoading && decoratedPeople.length > 0 && peopleQuery && !decoratedPeople.some((person) => person.name.toLowerCase().includes(peopleQuery.toLowerCase()) || person.username.toLowerCase().includes(peopleQuery.toLowerCase().replace("@", ""))) && <EmptyPanel title={t.friends.notFoundTitle} copy={t.friends.notFoundCopy} />}
           </section>
         );
       case "requests":
         return (
           <section className="workspace-page">
-            <div className="workspace-title-row"><div><span className="eyebrow">Koneksi baru</span><h1>Permintaan pertemanan</h1><p>Pilih siapa yang ingin kamu tambahkan.</p></div><span className="soft-count">{requests.length} baru</span></div>
+            <div className="workspace-title-row"><div><span className="eyebrow">{t.requests.eyebrow}</span><h1>{t.requests.title}</h1><p>{t.requests.subtitle}</p></div><span className="soft-count">{t.requests.newCount(requests.length)}</span></div>
             <div className="request-tabs">
-              <button className={requestTab === "incoming" ? "active" : ""} onClick={() => setRequestTab("incoming")}>Masuk <span>{requests.length}</span></button>
-              <button className={requestTab === "outgoing" ? "active" : ""} onClick={() => setRequestTab("outgoing")}>Terkirim <span>{outgoingRequests.length}</span></button>
+              <button className={requestTab === "incoming" ? "active" : ""} onClick={() => setRequestTab("incoming")}>{t.requests.incoming} <span>{requests.length}</span></button>
+              <button className={requestTab === "outgoing" ? "active" : ""} onClick={() => setRequestTab("outgoing")}>{t.requests.outgoing} <span>{outgoingRequests.length}</span></button>
             </div>
-            {friendshipsLoading ? <div className="search-empty">Memuat permintaan...</div> : requestTab === "incoming" ? (
-              requests.length ? <div className="request-list">{requests.map((request) => <article className="request-row" key={request.friendshipId}><Avatar src={request.person.avatar} name={request.person.name} online={onlineUserIds.has(request.person.id)} /><div className="request-person"><strong>{request.person.name}</strong><span>@{request.person.username} · ingin terhubung denganmu</span></div><button className="icon-button request-reject" onClick={() => void decideRequest(request, false)} aria-label={`Tolak permintaan dari ${request.person.name}`}><X size={17} /></button><button className="primary-button small-primary" onClick={() => void decideRequest(request, true)}><Check size={16} /> Terima</button></article>)}</div> : <EmptyPanel title="Tidak ada permintaan masuk" copy="Permintaan pertemanan baru akan muncul di sini." />
+            {friendshipsLoading ? <div className="search-empty">{t.requests.loading}</div> : requestTab === "incoming" ? (
+              requests.length ? <div className="request-list">{requests.map((request) => <article className="request-row" key={request.friendshipId}><Avatar src={request.person.avatar} name={request.person.name} online={onlineUserIds.has(request.person.id)} /><div className="request-person"><strong>{request.person.name}</strong><span>@{request.person.username} · {t.requests.wantsToConnect}</span></div><button className="icon-button request-reject" onClick={() => void decideRequest(request, false)} aria-label={t.requests.rejectAria(request.person.name)}><X size={17} /></button><button className="primary-button small-primary" onClick={() => void decideRequest(request, true)}><Check size={16} /> {t.requests.accept}</button></article>)}</div> : <EmptyPanel title={t.requests.noIncomingTitle} copy={t.requests.noIncomingCopy} />
             ) : outgoingRequests.length ? (
-              <div className="request-list">{outgoingRequests.map((request) => <article className="request-row" key={request.friendshipId}><Avatar src={request.person.avatar} name={request.person.name} online={onlineUserIds.has(request.person.id)} /><div className="request-person"><strong>{request.person.name}</strong><span>@{request.person.username} · menunggu respons</span></div><span className="soft-count">Menunggu</span></article>)}</div>
-            ) : <EmptyPanel title="Tidak ada permintaan terkirim" copy="Permintaan yang kamu kirim akan muncul di sini." />}
+              <div className="request-list">{outgoingRequests.map((request) => <article className="request-row" key={request.friendshipId}><Avatar src={request.person.avatar} name={request.person.name} online={onlineUserIds.has(request.person.id)} /><div className="request-person"><strong>{request.person.name}</strong><span>@{request.person.username} · {t.requests.waitingResponse}</span></div><span className="soft-count">{t.requests.waitingBadge}</span></article>)}</div>
+            ) : <EmptyPanel title={t.requests.noOutgoingTitle} copy={t.requests.noOutgoingCopy} />}
           </section>
         );
       case "notifications":
         return (
           <section className="workspace-page">
-            <div className="workspace-title-row"><div><span className="eyebrow">Tetap terhubung</span><h1>Notifikasi</h1><p>Aktivitas pesan dan pertemanan terbaru.</p></div><button className="secondary-button" onClick={markNotificationsRead} disabled={!notifications.some((item) => item.unread)}><Check size={16} /> Tandai dibaca</button></div>
+            <div className="workspace-title-row"><div><span className="eyebrow">{t.notifications.eyebrow}</span><h1>{t.notifications.title}</h1><p>{t.notifications.subtitle}</p></div><button className="secondary-button" onClick={markNotificationsRead} disabled={!notifications.some((item) => item.unread)}><Check size={16} /> {t.notifications.markRead}</button></div>
             {notifications.length ? (
               <div className="notification-list">
-                {notifications.map((item) => <article className={`notification-row${item.unread ? " unread" : ""}`} key={item.id}><span className={`notification-avatar ${item.color}`}>{item.initials}</span><div><strong>{item.title}</strong><p>{item.text}</p><small>{new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short" }).format(new Date(item.createdAt))}</small></div>{item.unread && <span className="notification-dot" />}</article>)}
+                {notifications.map((item) => <article className={`notification-row${item.unread ? " unread" : ""}`} key={item.id}><span className={`notification-avatar ${item.color}`}>{item.initials}</span><div><strong>{item.title}</strong><p>{item.text}</p><small>{new Intl.DateTimeFormat(t.locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(item.createdAt))}</small></div>{item.unread && <span className="notification-dot" />}</article>)}
               </div>
-            ) : <EmptyPanel title="Belum ada aktivitas baru" copy="Pesan masuk dan perubahan pertemanan akan tampil di sini selama halaman ini terbuka." />}
+            ) : <EmptyPanel title={t.notifications.emptyTitle} copy={t.notifications.emptyCopy} />}
           </section>
         );
       case "profile":
         return (
           <section className="workspace-page profile-page">
             <div className="workspace-title-row">
-              <div><span className="eyebrow">Tentang dirimu</span><h1>Profil saya</h1><p>Hal-hal yang temanmu lihat tentangmu.</p></div>
-              <button
-                className="primary-button"
-                disabled={savingProfile}
-                onClick={() => {
-                  if (profileEdit) {
-                    void saveProfileChanges({
-                      fullName: profileName,
-                      username: profileUsername,
-                      bio: profileBio,
-                    });
-                  } else {
-                    setProfileEdit(true);
-                  }
-                }}
-              >
-                <Settings size={16} /> {profileEdit ? (savingProfile ? "Menyimpan..." : "Simpan") : "Edit profil"}
-              </button>
+              <div><span className="eyebrow">{t.profile.eyebrow}</span><h1>{t.profile.title}</h1><p>{t.profile.subtitle}</p></div>
+              <div className="workspace-title-actions">
+                <button
+                  className="primary-button"
+                  disabled={savingProfile}
+                  onClick={() => {
+                    if (profileEdit) {
+                      void saveProfileChanges({
+                        fullName: profileName,
+                        username: profileUsername,
+                        bio: profileBio,
+                      });
+                    } else {
+                      setProfileEdit(true);
+                    }
+                  }}
+                >
+                  <Settings size={16} /> {profileEdit ? (savingProfile ? t.profile.saving : t.profile.save) : t.profile.editProfile}
+                </button>
+                <button type="button" className="secondary-button" onClick={() => void signOut()}>
+                  <LogOut size={16} /> {t.settings.logout}
+                </button>
+              </div>
             </div>
             <article className="profile-card">
               <div className="profile-cover"><span className="cover-orb orb-one" /><span className="cover-orb orb-two" /></div>
               <div className="profile-card-body">
                 <Avatar src={signedInUser.avatar} name={profileName} size="xl" online={signedInUser.online} />
                 <div className="profile-name-block"><h2>{profileName}</h2><span>@{profileUsername}</span></div>
-                <p>{profileBio || "Belum ada bio."}</p>
+                <p>{profileBio || t.profile.noBio}</p>
                 <div className="profile-stat-row">
-                  <div><strong>{people.length}</strong><span>Teman</span></div>
-                  <div><strong>{chats.length}</strong><span>Percakapan</span></div>
-                  <div><strong>{new Date(accountInfo.createdAt).getFullYear()}</strong><span>Bergabung</span></div>
+                  <div><strong>{people.length}</strong><span>{t.profile.friendsStat}</span></div>
+                  <div><strong>{chats.length}</strong><span>{t.profile.chatsStat}</span></div>
+                  <div><strong>{new Date(accountInfo.createdAt).getFullYear()}</strong><span>{t.profile.joinedStat}</span></div>
                 </div>
                 {profileEdit && (
                   <div className="profile-edit-form">
-                    <label>Nama<input value={profileName} onChange={(event) => setProfileName(event.target.value)} maxLength={80} /></label>
-                    <label>Username<input value={profileUsername} onChange={(event) => setProfileUsername(event.target.value.toLowerCase())} maxLength={24} /></label>
-                    <label>Bio singkat<input value={profileBio} onChange={(event) => setProfileBio(event.target.value)} maxLength={160} /></label>
+                    <label>{t.profile.nameLabel}<input value={profileName} onChange={(event) => setProfileName(event.target.value)} maxLength={80} /></label>
+                    <label>{t.profile.usernameLabel}<input value={profileUsername} onChange={(event) => setProfileUsername(event.target.value.toLowerCase())} maxLength={24} /></label>
+                    <label>{t.profile.bioLabel}<input value={profileBio} onChange={(event) => setProfileBio(event.target.value)} maxLength={160} /></label>
                   </div>
                 )}
               </div>
@@ -1284,8 +1338,8 @@ export function AppShell({
 
   return (
     <div className="app-shell">
-      <nav className="nav-rail" aria-label="Navigasi utama">
-        <button className="rail-brand" onClick={() => { setSection("chats"); setSelectedId(null); }} aria-label="Koneksi, beranda"><BrandMark compact /></button>
+      <nav className="nav-rail" aria-label={t.nav.mainAria}>
+        <button className="rail-brand" onClick={() => { setSection("chats"); setSelectedId(null); }} aria-label={t.nav.homeAria}><BrandMark compact /></button>
         <div className="rail-nav">
           {navigation.map(({ id, label, icon: Icon }) => (
             <button key={id} className={`rail-button${section === id ? " active" : ""}`} onClick={() => setSection(id)} aria-label={label} title={label}>
@@ -1295,11 +1349,12 @@ export function AppShell({
               <span className="rail-tooltip">{label}</span>
             </button>
           ))}
-          <button className={`rail-button mobile-settings${section === "settings" ? " active" : ""}`} onClick={() => setSection("settings")} aria-label="Pengaturan" title="Pengaturan"><Settings size={19} /></button>
+          <button className={`rail-button mobile-settings${section === "settings" ? " active" : ""}`} onClick={() => setSection("settings")} aria-label={t.nav.settings} title={t.nav.settings}><Settings size={19} /></button>
         </div>
         <div className="rail-bottom">
-          <button className={`rail-button${section === "settings" ? " active" : ""}`} onClick={() => setSection("settings")} aria-label="Pengaturan" title="Pengaturan"><Settings size={19} /><span className="rail-tooltip">Pengaturan</span></button>
-          <button className={`rail-avatar${section === "profile" ? " active" : ""}`} onClick={() => setSection("profile")} aria-label="Profil saya"><Avatar src={signedInUser.avatar} name={signedInUser.name} size="sm" online={signedInUser.online} /></button>
+          <button className={`rail-button desktop-only-rail${section === "settings" ? " active" : ""}`} onClick={() => setSection("settings")} aria-label={t.nav.settings} title={t.nav.settings}><Settings size={19} /><span className="rail-tooltip">{t.nav.settings}</span></button>
+          <button className="rail-button danger-rail" onClick={() => void signOut()} aria-label={t.nav.logout} title={t.nav.logout}><LogOut size={18} /><span className="rail-tooltip">{t.nav.logout}</span></button>
+          <button className={`rail-avatar${section === "profile" ? " active" : ""}`} onClick={() => setSection("profile")} aria-label={t.nav.profile}><Avatar src={signedInUser.avatar} name={signedInUser.name} size="sm" online={signedInUser.online} /></button>
           <span className="rail-user-status"><span /></span>
         </div>
       </nav>
@@ -1314,7 +1369,7 @@ export function AppShell({
               onToggleDetails={toggleDetails}
               onBack={() => setSelectedId(null)}
               onSend={sendMessage}
-              onDelete={(message) => setDeleteTarget(message)}
+              onDelete={openDeleteModal}
               onEdit={editMessage}
             />
           ) : <WelcomeEmpty onCreate={() => openModal("new-chat")} />}
@@ -1335,13 +1390,14 @@ export function AppShell({
       ) : (
         <div className="section-workspace">
           <aside className="section-sidebar">
-            <div className="section-brand"><BrandMark /><span>Ruang pribadimu</span></div>
-            <div className="section-side-label">RUANG KERJA</div>
+            <div className="section-brand"><BrandMark /><span>{t.nav.personalSpace}</span></div>
+            <div className="section-side-label">{t.nav.workspaceSection}</div>
             {navigation.map(({ id, label, icon: Icon }) => <button key={id} className={`section-nav-item${section === id ? " active" : ""}`} onClick={() => setSection(id)}><Icon size={17} />{label}{id === "requests" && requests.length > 0 && <span>{requests.length}</span>}</button>)}
-            <div className="section-side-label section-side-label-spaced">PRIBADI</div>
-            <button className={`section-nav-item${section === "profile" ? " active" : ""}`} onClick={() => setSection("profile")}><Avatar src={signedInUser.avatar} name={signedInUser.name} size="sm" />Profil saya</button>
-            <button className={`section-nav-item${section === "settings" ? " active" : ""}`} onClick={() => setSection("settings")}><Settings size={17} />Pengaturan</button>
-            <div className="section-sidebar-bottom"><Avatar src={signedInUser.avatar} name={signedInUser.name} size="sm" online={signedInUser.online} /><div><strong>{signedInUser.name}</strong><span>{signedInUser.online ? "Aktif" : "Status disembunyikan"}</span></div><button className="icon-button" aria-label="Opsi akun" onClick={() => setSection("settings")}><ChevronDown size={16} /></button></div>
+            <div className="section-side-label section-side-label-spaced">{t.nav.personalSection}</div>
+            <button className={`section-nav-item${section === "profile" ? " active" : ""}`} onClick={() => setSection("profile")}><Avatar src={signedInUser.avatar} name={signedInUser.name} size="sm" />{t.nav.profile}</button>
+            <button className={`section-nav-item${section === "settings" ? " active" : ""}`} onClick={() => setSection("settings")}><Settings size={17} />{t.nav.settings}</button>
+            <button className="section-nav-item danger-nav" onClick={() => void signOut()}><LogOut size={17} />{t.nav.logout}</button>
+            <div className="section-sidebar-bottom"><Avatar src={signedInUser.avatar} name={signedInUser.name} size="sm" online={signedInUser.online} /><div><strong>{signedInUser.name}</strong><span>{signedInUser.online ? t.nav.activeStatus : t.nav.hiddenStatus}</span></div><button className="icon-button" aria-label={t.nav.logout} title={t.nav.logout} onClick={() => void signOut()}><LogOut size={15} /></button></div>
           </aside>
           <div className="section-content">{renderSection()}</div>
         </div>
@@ -1352,17 +1408,17 @@ export function AppShell({
           <div className="modal-card" role="dialog" aria-modal="true" aria-labelledby="leave-group-title">
             <div className="modal-heading">
               <div>
-                <span className="eyebrow">Konfirmasi</span>
-                <h2 id="leave-group-title">Keluar dari grup?</h2>
+                <span className="eyebrow">{t.modals.confirmEyebrow}</span>
+                <h2 id="leave-group-title">{t.modals.leaveGroupTitle}</h2>
               </div>
-              <button className="icon-button" onClick={() => setModal(null)} aria-label="Tutup"><X size={18} /></button>
+              <button className="icon-button" onClick={() => setModal(null)} aria-label={t.modals.closeAria}><X size={18} /></button>
             </div>
             <div className="modal-form">
-              <p className="modal-description">Kamu tidak akan menerima pesan baru dari <strong>{selectedChat.name}</strong> kecuali ditambahkan kembali.</p>
+              <p className="modal-description">{t.modals.leaveGroupCopyPrefix}<strong>{selectedChat.name}</strong>{t.modals.leaveGroupCopySuffix}</p>
               <div className="modal-footer">
-                <button type="button" className="secondary-button" onClick={() => setModal(null)}>Batal</button>
+                <button type="button" className="secondary-button" onClick={() => setModal(null)}>{t.modals.cancel}</button>
                 <button type="button" className="primary-button danger-button" disabled={leavingGroup} onClick={() => void confirmLeaveGroup()}>
-                  <LogOut size={15} /> {leavingGroup ? "Memproses..." : "Ya, keluar dari grup"}
+                  <LogOut size={15} /> {leavingGroup ? t.modals.processing : t.modals.confirmLeaveGroup}
                 </button>
               </div>
             </div>
@@ -1373,14 +1429,14 @@ export function AppShell({
       {modal && modal !== "leave-group" && (
         <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(null); }}>
           <div className="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-            <div className="modal-heading"><div><span className="eyebrow">{modal === "group" || modal === "add-members" || modal === "edit-group" ? "Lebih seru bersama" : "Koneksi baru"}</span><h2 id="modal-title">{modal === "group" ? "Buat grup" : modal === "edit-group" ? "Edit grup" : modal === "add-members" ? "Tambah anggota" : "Cari orang"}</h2></div><button className="icon-button" onClick={() => setModal(null)} aria-label="Tutup"><X size={18} /></button></div>
+            <div className="modal-heading"><div><span className="eyebrow">{modal === "group" || modal === "add-members" || modal === "edit-group" ? t.modals.groupEyebrow : t.modals.peopleEyebrow}</span><h2 id="modal-title">{modal === "group" ? t.modals.createGroupTitle : modal === "edit-group" ? t.modals.editGroupTitle : modal === "add-members" ? t.modals.addMembersTitle : t.modals.findPeopleTitle}</h2></div><button className="icon-button" onClick={() => setModal(null)} aria-label={t.modals.closeAria}><X size={18} /></button></div>
             {modal === "group" || modal === "add-members" || modal === "edit-group" ? (
               <form className="modal-form" onSubmit={modal === "group" ? createGroup : modal === "edit-group" ? saveGroupEdits : addMembersToChat}>
-                {modal !== "add-members" && <p className="modal-description">Foto grup dapat ditambahkan setelah Storage disiapkan.</p>}
-                {modal !== "add-members" && <label>Nama grup<input value={groupName} onChange={(event) => setGroupName(event.target.value)} placeholder="Contoh: Klub kecil kita" autoFocus required /></label>}
+                {modal !== "add-members" && <p className="modal-description">{t.modals.groupPhotoHint}</p>}
+                {modal !== "add-members" && <label>{t.modals.groupNameLabel}<input value={groupName} onChange={(event) => setGroupName(event.target.value)} placeholder={t.modals.groupNamePlaceholder} autoFocus required /></label>}
                 {modal !== "edit-group" && (
                   <>
-                    <label className="search-field"><Search size={16} /><input value={peopleQuery} onChange={(event) => setPeopleQuery(event.target.value)} placeholder="Cari anggota berdasarkan username" /></label>
+                    <label className="search-field"><Search size={16} /><input value={peopleQuery} onChange={(event) => setPeopleQuery(event.target.value)} placeholder={t.modals.searchMemberPlaceholder} /></label>
                     <div className="member-picker">
                       {groupPickerPeople.map((person) => {
                         const alreadyMember =
@@ -1400,28 +1456,28 @@ export function AppShell({
                             <Avatar src={person.avatar} name={person.name} size="sm" online={person.online} />
                             <span>{person.name}<small>@{person.username}</small></span>
                             {alreadyMember ? (
-                              <span className="search-result-status">Sudah bergabung</span>
+                              <span className="search-result-status">{t.modals.alreadyJoined}</span>
                             ) : (
                               groupMembers.includes(person.id) && <Check size={15} />
                             )}
                           </button>
                         );
                       })}
-                      {searchingUsers && <div className="search-empty">Mencari pengguna...</div>}
+                      {searchingUsers && <div className="search-empty">{t.modals.searchingUsers}</div>}
                       {!searchingUsers && normalizedPeopleQuery.length >= 2 && groupPickerPeople.length === 0 && (
-                        <div className="search-empty">Tidak ada pengguna dengan username tersebut.</div>
+                        <div className="search-empty">{t.modals.userNotFound}</div>
                       )}
                       {!searchingUsers && normalizedPeopleQuery.length < 2 && groupPickerPeople.length === 0 && (
-                        <div className="search-empty">Ketik minimal 2 karakter username untuk mencari.</div>
+                        <div className="search-empty">{t.modals.minCharsHint}</div>
                       )}
                     </div>
                   </>
                 )}
-                <div className="modal-footer"><span>{modal === "group" || modal === "add-members" ? `${groupMembers.length} anggota dipilih` : "Perubahan grup belum tersedia"}</span><button type="submit" className="primary-button" disabled={submittingModal || (modal === "add-members" ? groupMembers.length === 0 : !groupName.trim())}>{modal === "group" ? <><UsersRound size={16} /> Buat grup</> : modal === "add-members" ? <><UserPlus size={16} /> {submittingModal ? "Menambahkan..." : "Tambahkan"}</> : "Simpan perubahan"}</button></div>
+                <div className="modal-footer"><span>{modal === "group" || modal === "add-members" ? t.modals.selectedMembersCount(groupMembers.length) : t.modals.groupEditsUnavailable}</span><button type="submit" className="primary-button" disabled={submittingModal || (modal === "add-members" ? groupMembers.length === 0 : !groupName.trim())}>{modal === "group" ? <><UsersRound size={16} /> {t.modals.createGroupBtn}</> : modal === "add-members" ? <><UserPlus size={16} /> {submittingModal ? t.modals.addingBtn : t.modals.addBtn}</> : t.modals.saveChangesBtn}</button></div>
               </form>
             ) : (
               <div className="modal-form">
-                <label className="search-field"><Search size={16} /><input value={peopleQuery} onChange={(event) => setPeopleQuery(event.target.value)} placeholder="Cari berdasarkan username" autoFocus /></label>
+                <label className="search-field"><Search size={16} /><input value={peopleQuery} onChange={(event) => setPeopleQuery(event.target.value)} placeholder={t.modals.searchUsernamePlaceholder} autoFocus /></label>
                 <div className="member-picker search-results">{currentSearchResults.map((person) => {
                   const isFriend = people.some((friend) => friend.id === person.id);
                   const isIncoming = requests.some((request) => request.person.id === person.id);
@@ -1429,14 +1485,14 @@ export function AppShell({
                   return (
                     <div className="search-result-row" key={person.id}>
                       <button className="member-option" onClick={() => void openConversation(person)}><Avatar src={person.avatar} name={person.name} size="sm" online={person.online} /><span>{person.name}<small>@{person.username}</small></span><MessageCircle size={16} /></button>
-                      {isFriend ? <span className="search-result-status">Teman</span> : isIncoming ? <span className="search-result-status">Permintaan masuk</span> : isOutgoing ? <span className="search-result-status">Menunggu</span> : <button className="icon-button search-result-add" onClick={() => void sendFriendRequest(person)} aria-label={`Kirim permintaan pertemanan ke ${person.name}`}><UserPlus size={16} /></button>}
+                      {isFriend ? <span className="search-result-status">{t.modals.friendBadge}</span> : isIncoming ? <span className="search-result-status">{t.modals.incomingBadge}</span> : isOutgoing ? <span className="search-result-status">{t.modals.waitingBadge}</span> : <button className="icon-button search-result-add" onClick={() => void sendFriendRequest(person)} aria-label={t.modals.sendRequestAria(person.name)}><UserPlus size={16} /></button>}
                     </div>
                   );
                 })}</div>
-                {searchingUsers && <div className="search-empty">Mencari pengguna...</div>}
-                {!searchingUsers && peopleQuery.trim().length >= 2 && currentSearchResults.length === 0 && <div className="search-empty">Tidak ada pengguna dengan username tersebut.</div>}
-                {peopleQuery.trim().length < 2 && <div className="search-empty">Ketik minimal 2 karakter username untuk mencari.</div>}
-                <div className="search-privacy-note">Kamu bisa memulai obrolan personal tanpa mengirim permintaan pertemanan.</div>
+                {searchingUsers && <div className="search-empty">{t.modals.searchingUsers}</div>}
+                {!searchingUsers && peopleQuery.trim().length >= 2 && currentSearchResults.length === 0 && <div className="search-empty">{t.modals.userNotFound}</div>}
+                {peopleQuery.trim().length < 2 && <div className="search-empty">{t.modals.minCharsHint}</div>}
+                <div className="search-privacy-note">{t.modals.directChatPrivacyNote}</div>
               </div>
             )}
           </div>
@@ -1448,19 +1504,19 @@ export function AppShell({
           <div className="modal-card" role="dialog" aria-modal="true" aria-labelledby="delete-message-title">
             <div className="modal-heading">
               <div>
-                <span className="eyebrow">Hapus pesan</span>
-                <h2 id="delete-message-title">Pilih cara penghapusan</h2>
+                <span className="eyebrow">{t.modals.deleteMessageEyebrow}</span>
+                <h2 id="delete-message-title">{t.modals.deleteMessageTitle}</h2>
               </div>
-              <button className="icon-button" onClick={() => setDeleteTarget(null)} aria-label="Tutup"><X size={18} /></button>
+              <button className="icon-button" onClick={() => setDeleteTarget(null)} aria-label={t.modals.closeAria}><X size={18} /></button>
             </div>
             <div className="modal-form">
-              {deleteTarget.mine && !deleteTarget.deleted && deleteWindowExpired && (
+              {deleteTarget.message.mine && !deleteTarget.message.deleted && deleteWindowExpired && (
                 <div className="search-privacy-note">
-                  Pesan yang sudah dikirim lebih dari 48 jam tidak dapat dihapus untuk semua orang.
+                  {t.modals.deleteWindowExpiredNote}
                 </div>
               )}
               <div className="delete-options">
-                {deleteTarget.mine && !deleteTarget.deleted && (
+                {deleteTarget.message.mine && !deleteTarget.message.deleted && (
                   <button
                     type="button"
                     className="primary-button danger-button"
@@ -1468,7 +1524,7 @@ export function AppShell({
                     onClick={() => void confirmDeleteForEveryone()}
                   >
                     <Trash2 size={15} />
-                    {deletingMessage ? "Menghapus..." : "Hapus untuk semua orang"}
+                    {deletingMessage ? t.modals.deleting : t.modals.deleteForEveryone}
                   </button>
                 )}
                 <button
@@ -1478,14 +1534,14 @@ export function AppShell({
                   onClick={confirmDeleteForMe}
                 >
                   <Trash2 size={15} />
-                  Hapus untuk saya
+                  {t.modals.deleteForMe}
                 </button>
                 <button
                   type="button"
                   className="secondary-button"
                   onClick={() => setDeleteTarget(null)}
                 >
-                  Batal
+                  {t.modals.cancel}
                 </button>
               </div>
             </div>
@@ -1496,39 +1552,40 @@ export function AppShell({
       {profilePreview && (
         <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setProfilePreview(null); }}>
           <div className="modal-card profile-preview-dialog" role="dialog" aria-modal="true" aria-labelledby="profile-preview-title">
-            <button className="icon-button profile-preview-close" onClick={() => setProfilePreview(null)} aria-label="Tutup profil"><X size={18} /></button>
+            <button className="icon-button profile-preview-close" onClick={() => setProfilePreview(null)} aria-label={t.modals.closeProfileAria}><X size={18} /></button>
             <Avatar src={profilePreview.avatar} name={profilePreview.name} size="lg" online={onlineUserIds.has(profilePreview.id)} />
-            <span className="eyebrow">PROFIL PENGGUNA</span>
+            <span className="eyebrow">{t.modals.userProfileEyebrow}</span>
             <h2 id="profile-preview-title">{profilePreview.name}</h2>
             <span className="profile-preview-username">@{profilePreview.username}</span>
-            <p>{profilePreview.bio ?? "Selalu siap untuk obrolan yang seru."}</p>
+            <p>{profilePreview.bio ?? t.friends.defaultBio}</p>
             <div className="profile-preview-status">
               <span className={`status-dot${onlineUserIds.has(profilePreview.id) ? "" : " offline"}`} />
-              {onlineUserIds.has(profilePreview.id) ? "Sedang online" : "Offline"}
+              {onlineUserIds.has(profilePreview.id) ? t.conversation.onlineNow : t.conversation.offline}
             </div>
-            <button className="primary-button profile-preview-message" onClick={() => openConversation(profilePreview)}><MessageCircle size={16} /> Mulai percakapan</button>
+            <button className="primary-button profile-preview-message" onClick={() => openConversation(profilePreview)}><MessageCircle size={16} /> {t.modals.startConversationBtn}</button>
           </div>
         </div>
       )}
-      {toast && <div className="toast-message"><Check size={16} />{toast}<button onClick={() => setToast("")} aria-label="Tutup notifikasi"><X size={14} /></button></div>}
-      <button className="logout-link" onClick={() => void signOut()} title="Keluar"><LogOut size={15} /></button>
+      {toast && <div className="toast-message"><Check size={16} />{toast}<button onClick={() => setToast("")} aria-label={t.modals.closeToastAria}><X size={14} /></button></div>}
     </div>
   );
 }
 
 function WelcomeEmpty({ onCreate }: { onCreate: () => void }) {
+  const [language] = useLanguagePreference();
+  const t = getTranslations(language);
   return (
     <main className="welcome-empty">
       <div className="empty-art">
         <div className="empty-orbit orbit-a" /><div className="empty-orbit orbit-b" />
         <div className="empty-chat-icon"><MessageCircle size={40} strokeWidth={1.4} /><span /></div>
-        <span className="floating-bubble bubble-a">Hai 👋</span><span className="floating-bubble bubble-b">✨</span><span className="floating-bubble bubble-c">•••</span>
+        <span className="floating-bubble bubble-a">{t.auth.sideBubbleOne}</span><span className="floating-bubble bubble-b">✨</span><span className="floating-bubble bubble-c">•••</span>
       </div>
-      <span className="eyebrow">Orang-orangmu, satu sentuhan</span>
-      <h2>Obrolan seru<br />dimulai <span>di sini.</span></h2>
-      <p>Pilih percakapan di kiri atau mulai yang baru.<br />Obrolan berikutnya sudah menunggu.</p>
-      <button className="primary-button" onClick={onCreate}><Plus size={17} /> Mulai percakapan</button>
-      <div className="empty-encryption"><span /> Percakapanmu aman dan pribadi</div>
+      <span className="eyebrow">{t.welcome.eyebrow}</span>
+      <h2>{t.welcome.titleTop}<br />{t.welcome.titleBottomPrefix}<span>{t.welcome.titleBottomAccent}</span></h2>
+      <p>{t.welcome.copyLine1}<br />{t.welcome.copyLine2}</p>
+      <button className="primary-button" onClick={onCreate}><Plus size={17} /> {t.welcome.cta}</button>
+      <div className="empty-encryption"><span /> {t.welcome.footer}</div>
     </main>
   );
 }

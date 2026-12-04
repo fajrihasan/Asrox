@@ -1,6 +1,7 @@
 export type ChatKind = "personal" | "group";
 export type GroupRole = "owner" | "admin" | "member";
 export type ThemeMode = "dark" | "light" | "system";
+export type AppLanguage = "id" | "en";
 export type AppSection =
   | "chats"
   | "friends"

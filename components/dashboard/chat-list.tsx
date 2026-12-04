@@ -3,6 +3,7 @@
 import { Archive, Search, SlidersHorizontal, UserRoundPlus, UsersRound } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { ChatConversation } from "@/lib/chat-types";
+import { getTranslations, useLanguagePreference } from "@/lib/i18n";
 import { Avatar } from "@/components/ui/avatar";
 
 type ChatFilter = "all" | "unread" | "personal" | "groups";
@@ -16,13 +17,6 @@ interface ChatListProps {
   onSearchPeople: () => void;
 }
 
-const filters: { id: ChatFilter; label: string }[] = [
-  { id: "all", label: "Semua" },
-  { id: "unread", label: "Belum dibaca" },
-  { id: "personal", label: "Personal" },
-  { id: "groups", label: "Grup" },
-];
-
 export function ChatList({
   chats,
   selectedId,
@@ -33,6 +27,15 @@ export function ChatList({
 }: ChatListProps) {
   const [filter, setFilter] = useState<ChatFilter>("all");
   const [search, setSearch] = useState("");
+  const [language] = useLanguagePreference();
+  const t = getTranslations(language);
+
+  const filters: { id: ChatFilter; label: string }[] = [
+    { id: "all", label: t.chatList.filters.all },
+    { id: "unread", label: t.chatList.filters.unread },
+    { id: "personal", label: t.chatList.filters.personal },
+    { id: "groups", label: t.chatList.filters.groups },
+  ];
 
   const visibleChats = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
@@ -55,13 +58,13 @@ export function ChatList({
     <aside className="chat-list-panel">
       <div className="chat-list-heading">
         <div>
-          <span className="eyebrow">Ruang pribadimu</span>
-          <h1>Pesan</h1>
+          <span className="eyebrow">{t.chatList.eyebrow}</span>
+          <h1>{t.chatList.title}</h1>
         </div>
         <button
           className="icon-button subtle-button"
-          aria-label="Tampilkan percakapan belum dibaca"
-          title="Tampilkan percakapan belum dibaca"
+          aria-label={t.chatList.unreadToggleTitle}
+          title={t.chatList.unreadToggleTitle}
           onClick={() => setFilter((current) => current === "unread" ? "all" : "unread")}
         >
           <SlidersHorizontal size={17} />
@@ -73,12 +76,12 @@ export function ChatList({
         <input
           value={search}
           onChange={(event) => setSearch(event.target.value)}
-          placeholder="Cari percakapan atau orang"
-          aria-label="Cari percakapan"
+          placeholder={t.chatList.searchPlaceholder}
+          aria-label={t.chatList.searchAria}
         />
         {search && (
           <button type="button" className="search-clear" onClick={() => setSearch("")}>
-            Hapus
+            {t.chatList.clearSearch}
           </button>
         )}
       </label>
@@ -86,15 +89,15 @@ export function ChatList({
       <div className="quick-actions">
         <button className="quick-action" onClick={onCreateChat}>
           <span className="quick-action-icon indigo-icon"><UserRoundPlus size={16} /></span>
-          Pesan baru
+          {t.chatList.newChat}
         </button>
         <button className="quick-action" onClick={onCreateGroup}>
           <span className="quick-action-icon cyan-icon"><UsersRound size={16} /></span>
-          Grup baru
+          {t.chatList.newGroup}
         </button>
       </div>
 
-      <div className="filter-row" role="tablist" aria-label="Filter percakapan">
+      <div className="filter-row" role="tablist" aria-label={t.chatList.filterAria}>
         {filters.map((item) => (
           <button
             key={item.id}
@@ -110,7 +113,7 @@ export function ChatList({
 
       <div className="conversation-list">
         <div className="list-section-label">
-          <span>Terbaru</span>
+          <span>{t.chatList.recent}</span>
           <span className="count-label">{visibleChats.length}</span>
         </div>
         {visibleChats.map((chat) => (
@@ -140,14 +143,14 @@ export function ChatList({
         {visibleChats.length === 0 && (
           <div className="list-empty">
             {chats.length === 0 ? <UsersRound size={20} /> : <Search size={20} />}
-            <strong>{chats.length === 0 ? "Belum ada percakapan" : "Tidak ditemukan"}</strong>
-            <span>{chats.length === 0 ? "Mulai chat baru atau tunggu pesan masuk." : "Coba nama atau kata lain."}</span>
-            <button onClick={onSearchPeople}>{chats.length === 0 ? "Cari pengguna" : "Cari orang"}</button>
+            <strong>{chats.length === 0 ? t.chatList.noConversations : t.chatList.notFound}</strong>
+            <span>{chats.length === 0 ? t.chatList.noConversationsHint : t.chatList.notFoundHint}</span>
+            <button onClick={onSearchPeople}>{chats.length === 0 ? t.chatList.searchUsers : t.chatList.findPeople}</button>
           </div>
         )}
         <button className="archived-link" onClick={onSearchPeople}>
           <Archive size={15} />
-          Percakapan arsip dan baru
+          {t.chatList.archivedAndNew}
         </button>
       </div>
     </aside>
